@@ -14,7 +14,7 @@ from src.metrics import (
     calculate_sector_metrics
 )
 from src.visuals import (
-    plot_shot_map, 
+    plot_spatial_topology, 
     plot_team_stats, 
     plot_xg_timeline, 
     plot_field_tilt_bar, 
@@ -22,9 +22,10 @@ from src.visuals import (
     plot_sector_heatmap,
     plot_sector_comparison_heatmap,
     plot_event_flow,
-    plot_player_heatmap
+    plot_player_heatmap,
+    plot_player_comparison_heatmap
 )
-from src.insights import generate_coaching_insights, generate_player_insights, generate_post_match_review, generate_player_comparison_insights, format_insight
+from src.insights import generate_coaching_insights, generate_player_insights, generate_post_match_review, generate_player_comparison_insights, generate_sector_insights, format_insight
 from src.translations import TRANSLATIONS
 from src.style import apply_custom_style
 import plotly.graph_objects as go
@@ -33,7 +34,7 @@ st.set_page_config(page_title="Match Analysis", layout="wide")
 apply_custom_style()
 
 with st.sidebar:
-    lang = st.selectbox("Language / Język", ["EN", "PL"], index=0)
+    lang = "EN"
     t = TRANSLATIONS[lang]
     st.header(t["sidebar_header"])
 
@@ -63,6 +64,9 @@ with st.sidebar:
         st.stop()
         
     st.divider()
+    selected_half = st.sidebar.radio("Match Period", ["All", "1st Half", "2nd Half"], index=0)
+    pitch_view = st.sidebar.radio("Pitch Mapping", ["Normalized", "Physical (Switch Sides)"], index=0, help="Normalized maps all attacks to one direction. Physical shows teams switching sides.")
+    
     view_mode = st.radio("Mode", [
         t.get("team_overview", "Team Analysis"), 
         t.get("player_analysis", "Player Analysis"),
@@ -75,10 +79,29 @@ with st.sidebar:
 with st.spinner(t["loading"]):
     raw_events = get_match_events(selected_match_id)
     events = clean_events_data(raw_events)
+    
+    # Apply Half Filter
+    if selected_half == "1st Half":
+        events = events[events['period'] == 1]
+    elif selected_half == "2nd Half":
+        events = events[events['period'] == 2]
+        
     team_home = match_info['home_team']
     team_away = match_info['away_team']
     home_events = extract_team_events(events, team_home)
     away_events = extract_team_events(events, team_away)
+
+    viz_events = events.copy()
+    if pitch_view == "Physical (Switch Sides)":
+        mask_away_odd = (viz_events['team'] == team_away) & (viz_events['period'].isin([1, 3, 5]))
+        mask_home_even = (viz_events['team'] == team_home) & (viz_events['period'].isin([2, 4]))
+        flip_mask = mask_away_odd | mask_home_even
+        
+        viz_events.loc[flip_mask, 'x'] = 120 - viz_events.loc[flip_mask, 'x']
+        viz_events.loc[flip_mask, 'y'] = 80 - viz_events.loc[flip_mask, 'y']
+        if 'pass_end_x' in viz_events.columns:
+            viz_events.loc[flip_mask, 'pass_end_x'] = 120 - viz_events.loc[flip_mask, 'pass_end_x']
+            viz_events.loc[flip_mask, 'pass_end_y'] = 80 - viz_events.loc[flip_mask, 'pass_end_y']
 
 st.markdown(f"### {team_home} vs {team_away}")
 st.markdown(f"<p style='color: #64748b; margin-top: -1rem;'>{match_info['match_date']} | {match_info.get('stadium', 'N/A')}</p>", unsafe_allow_html=True)
@@ -97,30 +120,44 @@ if view_mode == t.get("team_overview", "Team Analysis"):
     with col_viz:
         tab1, tab2, tab3 = st.tabs(["MATCH FLOW", "SPATIAL TOPOLOGY", "PASS NETWORK"])
         with tab1:
-            xg_timeline = plot_xg_timeline(events, team_home, team_away, lang=lang, translations=TRANSLATIONS)
+            xg_timeline = plot_xg_timeline(viz_events, team_home, team_away, lang=lang, translations=TRANSLATIONS)
             if xg_timeline: st.plotly_chart(xg_timeline, use_container_width=True)
             st.plotly_chart(plot_team_stats(team_home, home_metrics, team_away, away_metrics), use_container_width=True)
         with tab2:
-            st.plotly_chart(plot_shot_map(events, team_home, team_away, lang=lang, translations=TRANSLATIONS), use_container_width=True)
+            st.markdown("**Event Filter**")
+            spatial_events = viz_events.dropna(subset=['x', 'y'])
+            available_events = sorted(spatial_events['type'].unique().tolist())
+            
+            if available_events:
+                default_event = 'Shot' if 'Shot' in available_events else available_events[0]
+                sel_event_type = st.selectbox("Select Event Type", options=available_events, index=available_events.index(default_event))
+                
+                sel_team_filter = st.radio("Select Team", options=["Both", team_home, team_away], horizontal=True)
+                show_hm = st.toggle("Overlay Heatmap", value=False)
+                
+                fig_spatial = plot_spatial_topology(viz_events, team_home, team_away, event_type=sel_event_type, half_context=selected_half, show_heatmap=show_hm, team_filter=sel_team_filter, lang=lang, translations=TRANSLATIONS)
+                st.pyplot(fig_spatial)
+            else:
+                st.warning("No spatial events available for this selection.")
         with tab3:
             net_team = st.radio(t["pass_net_team"], options=[team_home, team_away], horizontal=True)
-            fig_net = plot_pass_network(events, net_team)
+            fig_net = plot_pass_network(viz_events, net_team)
             if fig_net: st.pyplot(fig_net)
     
     with col_data:
         st.markdown(f"#### 01 | {t['team_overview'].upper()}")
         st.table(pd.DataFrame({
             "Metric": [t["metric_goals"], t["metric_shots"], t["metric_xg"], t["metric_passes"], t["metric_accuracy"]],
-            team_home: [home_metrics['total_goals'], home_metrics['total_shots'], f"{home_metrics['total_xg']:.2f}", home_metrics['total_passes'], f"{home_metrics['pass_accuracy']:.1f}%"],
-            team_away: [away_metrics['total_goals'], away_metrics['total_shots'], f"{away_metrics['total_xg']:.2f}", away_metrics['total_passes'], f"{away_metrics['pass_accuracy']:.1f}%"]
+            team_home: [str(home_metrics['total_goals']), str(home_metrics['total_shots']), f"{home_metrics['total_xg']:.2f}", str(home_metrics['total_passes']), f"{home_metrics['pass_accuracy']:.1f}%"],
+            team_away: [str(away_metrics['total_goals']), str(away_metrics['total_shots']), f"{away_metrics['total_xg']:.2f}", str(away_metrics['total_passes']), f"{away_metrics['pass_accuracy']:.1f}%"]
         }).set_index("Metric"))
         
         st.markdown(f"#### 02 | {t['tactical_metrics'].upper()}")
         st.plotly_chart(plot_field_tilt_bar(team_home, tilt_home, team_away, tilt_away, lang=lang, translations=TRANSLATIONS), use_container_width=True)
         st.table(pd.DataFrame({
             "Metric": [t["metric_tilt"], t["metric_ppda"], t["metric_prog"]],
-            team_home: [f"{tilt_home*100:.1f}%", f"{ppda_home:.1f}", home_prog_passes],
-            team_away: [f"{tilt_away*100:.1f}%", f"{ppda_away:.1f}", away_prog_passes]
+            team_home: [f"{tilt_home*100:.1f}%", f"{ppda_home:.1f}", str(home_prog_passes)],
+            team_away: [f"{tilt_away*100:.1f}%", f"{ppda_away:.1f}", str(away_prog_passes)]
         }).set_index("Metric"))
 
         player_impact_full = events[events['type'] == 'Shot'].groupby(['team', 'player']).agg({'shot_statsbomb_xg': 'sum', 'shot_outcome': lambda x: (x == 'Goal').sum()}).rename(columns={'shot_statsbomb_xg': 'xG', 'shot_outcome': 'Goals'}).sort_values('xG', ascending=False)
@@ -146,15 +183,36 @@ elif view_mode == t.get("player_analysis", "Player Analysis"):
                 for ins in generate_player_insights(p_stats, lang=lang, translations=TRANSLATIONS):
                     st.markdown(f"<div class='insight-item'>• {format_insight(ins)}</div>", unsafe_allow_html=True)
                 p_color = '#2563eb' if sel_team == team_home else '#475569'
-                fig_hm = plot_player_heatmap(events, sel_player, color=p_color)
-                if fig_hm: st.plotly_chart(fig_hm, use_container_width=True)
+                fig_hm = plot_player_heatmap(viz_events, sel_player, color=p_color)
+                if fig_hm: st.pyplot(fig_hm)
                 st.table(pd.DataFrame(list(p_stats['metrics'].items())[9:], columns=["Metric", "Value"]).set_index("Metric"))
 
 elif view_mode == t.get("player_comparison", "Player Comparison"):
-    p_list = sorted([p for p in events['player'].dropna().unique() if p])
+    p_data = []
+    for p in sorted([p for p in events['player'].dropna().unique() if p]):
+        p_stats = calculate_player_metrics(events, p)
+        if p_stats:
+            p_data.append({"name": p, "role": p_stats['role']})
+    
+    p_df = pd.DataFrame(p_data)
+    
     cs1, cs2 = st.columns(2)
-    with cs1: p1 = st.selectbox(t["select_player_1"], options=p_list, index=0)
-    with cs2: p2 = st.selectbox(t["select_player_2"], options=p_list, index=min(1, len(p_list)-1))
+    with cs1: 
+        p1 = st.selectbox(t["select_player_1"], options=p_df['name'].tolist(), index=0)
+        p1_role = p_df[p_df['name'] == p1]['role'].iloc[0]
+        st.caption(f"Role: {p1_role}")
+        
+    with cs2: 
+        matching_players = p_df[p_df['role'] == p1_role]['name'].tolist()
+        other_players = p_df[p_df['role'] != p1_role]['name'].tolist()
+        sorted_options = matching_players + ["--- OTHER ROLES ---"] + other_players
+        
+        p2 = st.selectbox(t["select_player_2"], options=sorted_options, index=1 if len(sorted_options) > 1 else 0)
+        if p2 == "--- OTHER ROLES ---":
+             st.warning("Please select a player, not the separator.")
+             st.stop()
+        p2_role = p_df[p_df['name'] == p2]['role'].iloc[0]
+        st.caption(f"Role: {p2_role}")
     
     if p1 and p2:
         s1, s2 = calculate_player_metrics(events, p1), calculate_player_metrics(events, p2)
@@ -164,36 +222,49 @@ elif view_mode == t.get("player_comparison", "Player Comparison"):
                 cats = ['xG p90', 'Key Passes p90', 'Prog Passes p90', 'Tackles p90', 'Int p90', 'Box Touches p90']
                 v1 = [s1['p90']['xG'], s1['p90']['Key Passes'], s1['p90']['Progressive Passes'], s1['p90']['Tackles'], s1['p90']['Interceptions'], s1['p90']['Box Touches']]
                 v2 = [s2['p90']['xG'], s2['p90']['Key Passes'], s2['p90']['Progressive Passes'], s2['p90']['Tackles'], s2['p90']['Interceptions'], s2['p90']['Box Touches']]
-                fig = go.Figure()
-                fig.add_trace(go.Scatterpolar(r=v1, theta=cats, fill='toself', name=p1))
-                fig.add_trace(go.Scatterpolar(r=v2, theta=cats, fill='toself', name=p2))
-                st.plotly_chart(fig, use_container_width=True)
+                fig_radar = go.Figure()
+                fig_radar.add_trace(go.Scatterpolar(r=v1, theta=cats, fill='toself', name=p1))
+                fig_radar.add_trace(go.Scatterpolar(r=v2, theta=cats, fill='toself', name=p2))
+                st.plotly_chart(fig_radar, use_container_width=True)
                 
-                h1, h2 = st.columns(2)
-                with h1:
-                    t1 = events[events['player'] == p1]['team'].iloc[0]
-                    st.plotly_chart(plot_player_heatmap(events, p1, color='#2563eb' if t1 == team_home else '#475569'), use_container_width=True)
-                with h2:
-                    t2 = events[events['player'] == p2]['team'].iloc[0]
-                    st.plotly_chart(plot_player_heatmap(events, p2, color='#2563eb' if t2 == team_home else '#475569'), use_container_width=True)
+                st.markdown("#### TACTICAL HEATMAP COMPARISON")
+                st.pyplot(plot_player_comparison_heatmap(viz_events, p1, p2))
+                st.info("💡 **Blue**: Player A | **Grey**: Player B. Contours show high-intensity activity zones.")
             with cn:
                 for ci in generate_player_comparison_insights(s1, s2, lang=lang, translations=TRANSLATIONS):
                     st.markdown(f"<div class='insight-item'>• {format_insight(ci)}</div>", unsafe_allow_html=True)
 
 elif view_mode == t.get("sector_analysis", "Sector Analysis"):
-    sdf = calculate_sector_metrics(events, team_home, team_away)
-    st.info(format_insight(t.get("sector_explanation", "")))
-    t1, t2, t3 = st.tabs([t["attacking_sectors"].upper(), t["weak_sectors"].upper(), t["sector_control"].upper()])
-    with t1:
-        st.pyplot(plot_sector_heatmap(sdf, st.radio(t["pass_net_team"], [team_home, team_away], key='a'), metric='sector_score'))
-    with t2:
-        st.pyplot(plot_sector_heatmap(sdf, st.radio(t["pass_net_team"], [team_home, team_away], key='w'), metric='turnovers', cmap="Reds"))
-    with t3:
-        st.pyplot(plot_sector_comparison_heatmap(sdf, team_home, team_away))
+    sdf = calculate_sector_metrics(viz_events, team_home, team_away)
+    
+    col_viz, col_notes = st.columns([2, 1], gap="large")
+    with col_viz:
+        t1, t2, t3 = st.tabs([t["attacking_sectors"].upper(), t["weak_sectors"].upper(), t["sector_control"].upper()])
+        with t1:
+            st.markdown("**Attacking Contribution**: Score based on xG creation and Key Passes in each sector.")
+            sel_t = st.radio(t["pass_net_team"], [team_home, team_away], key='a', horizontal=True)
+            st.pyplot(plot_sector_heatmap(sdf, sel_t, metric='sector_score', half_context=selected_half))
+        with t2:
+            st.markdown("**Turnover Heatmap**: Frequency of ball losses and failed passes (Darker = More Risky).")
+            sel_t = st.radio(t["pass_net_team"], [team_home, team_away], key='w', horizontal=True)
+            st.pyplot(plot_sector_heatmap(sdf, sel_t, metric='turnovers', cmap="Reds", half_context=selected_half))
+        with t3:
+            st.markdown("**Control Differential**: Home vs Away sector dominance (Green = Home, Red = Away).")
+            st.pyplot(plot_sector_comparison_heatmap(sdf, team_home, team_away))
+    
+    with col_notes:
+        st.markdown(f"#### 01 | {t['sector_analysis'].upper()} NOTES")
+        st.markdown(f"**{team_home}**")
+        for ins in generate_sector_insights(sdf, team_home, lang=lang, translations=TRANSLATIONS):
+            st.markdown(f"<div class='insight-item'>• {format_insight(ins)}</div>", unsafe_allow_html=True)
+        st.divider()
+        st.markdown(f"**{team_away}**")
+        for ins in generate_sector_insights(sdf, team_away, lang=lang, translations=TRANSLATIONS):
+            st.markdown(f"<div class='insight-item'>• {format_insight(ins)}</div>", unsafe_allow_html=True)
 
 elif view_mode == t.get("post_match_review", "Post-Match Review"):
     rev_t = st.radio(t.get("select_team_review", "Team"), [team_home, team_away], horizontal=True)
-    sdf = calculate_sector_metrics(events, team_home, team_away)
+    sdf = calculate_sector_metrics(viz_events, team_home, team_away)
     rd = generate_post_match_review(events, sdf, rev_t, team_away if rev_t == team_home else team_home, lang=lang, translations=TRANSLATIONS)
     c1, c2 = st.columns(2)
     with c1:
@@ -204,9 +275,16 @@ elif view_mode == t.get("post_match_review", "Post-Match Review"):
         for w in rd["weaknesses"]: st.markdown(f"<div class='insight-item'>• {format_insight(w)}</div>", unsafe_allow_html=True)
 
 elif view_mode == t.get("event_playback", "Event Flow Playback"):
-    max_m = int(events['minute'].max())
-    tw = st.slider(t.get("select_time_window", "Time"), 0, max_m, (0, 15))
-    st.plotly_chart(plot_event_flow(events, team_home, team_away, tw[0], tw[1]), use_container_width=True)
+    # Filter max/min minutes based on selected half
+    if selected_half == "1st Half":
+        min_m, max_m = 0, int(events['minute'].max())
+    elif selected_half == "2nd Half":
+        min_m, max_m = int(events['minute'].min()), int(events['minute'].max())
+    else:
+        min_m, max_m = 0, int(events['minute'].max())
+        
+    tw = st.slider(t.get("select_time_window", "Time"), min_m, max_m, (min_m, min_m + 15))
+    st.plotly_chart(plot_event_flow(viz_events, team_home, team_away, tw[0], tw[1]), use_container_width=True)
 
 with st.expander(t["preview_data"]):
     st.dataframe(events[['minute', 'second', 'team', 'player', 'type']].head(50), use_container_width=True)

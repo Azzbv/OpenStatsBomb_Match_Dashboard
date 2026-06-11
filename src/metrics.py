@@ -150,7 +150,18 @@ def calculate_player_metrics(events_df, player_name):
     }
 
 def calculate_sector_metrics(events_df, team_home, team_away, x_bins=6, y_bins=5):
+    # Add progressive pass flag to the main events_df for later use
+    def is_prog(row):
+        if row['type'] != 'Pass': return False
+        sx, ex = row['x'], row['pass_end_x']
+        if pd.isna(sx) or pd.isna(ex): return False
+        ds, de = 120-sx, 120-ex
+        return (de < ds*0.75) if sx < 60 else (de < ds*0.90)
+    
+    events_df['is_progressive'] = events_df.apply(is_prog, axis=1)
+
     x_edges = np.linspace(0, 120, x_bins + 1)
+# ... rest of the function
     y_edges = np.linspace(0, 80, y_bins + 1)
     
     results = []
