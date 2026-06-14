@@ -1,17 +1,15 @@
 import streamlit as st
 import pandas as pd
-import re
 from src.data_loader import get_competitions, get_matches, get_match_events
 from src.transforms import clean_events_data, extract_team_events
 from src.metrics import (
-    calculate_team_metrics, 
-    calculate_field_tilt, 
-    calculate_ppda_proxy, 
-    calculate_final_third_metrics,
-    calculate_defensive_actions,
+    calculate_team_metrics,
+    calculate_field_tilt,
+    calculate_ppda_proxy,
     identify_progressive_passes,
     calculate_player_metrics,
-    calculate_sector_metrics
+    calculate_sector_metrics,
+    calculate_minutes_played
 )
 from src.visuals import (
     plot_spatial_topology, 
@@ -27,11 +25,23 @@ from src.visuals import (
 )
 from src.insights import generate_coaching_insights, generate_player_insights, generate_post_match_review, generate_player_comparison_insights, generate_sector_insights, format_insight
 from src.translations import TRANSLATIONS
-from src.style import apply_custom_style
+from src.style import apply_custom_style, render_match_header
 import plotly.graph_objects as go
 
-st.set_page_config(page_title="Match Analysis", layout="wide")
+st.set_page_config(page_title="Match Analysis", layout="wide",
+                   initial_sidebar_state="expanded", page_icon="⚽")
 apply_custom_style()
+
+
+def fmt_ppda(value):
+    """Format a PPDA value, showing N/A when undefined (no defensive actions)."""
+    return "N/A" if pd.isna(value) else f"{value:.1f}"
+
+
+def fmt_mmss(minutes_float):
+    """Format a fractional-minute value as MM:SS for the playback slider."""
+    total_seconds = int(round(minutes_float * 60))
+    return f"{total_seconds // 60:02d}:{total_seconds % 60:02d}"
 
 with st.sidebar:
     lang = "EN"
@@ -66,7 +76,7 @@ with st.sidebar:
     st.divider()
     selected_half = st.sidebar.radio("Match Period", ["All", "1st Half", "2nd Half"], index=0)
     pitch_view = st.sidebar.radio("Pitch Mapping", ["Normalized", "Physical (Switch Sides)"], index=0, help="Normalized maps all attacks to one direction. Physical shows teams switching sides.")
-    
+
     view_mode = st.radio("Mode", [
         t.get("team_overview", "Team Analysis"), 
         t.get("player_analysis", "Player Analysis"),
@@ -78,14 +88,18 @@ with st.sidebar:
 
 with st.spinner(t["loading"]):
     raw_events = get_match_events(selected_match_id)
-    events = clean_events_data(raw_events)
-    
-    # Apply Half Filter
+    full_match_events = clean_events_data(raw_events)
+    # Accurate minutes only apply to the whole match; per-half views fall back
+    # to the event-span proxy inside calculate_player_metrics.
+    minutes_lookup = calculate_minutes_played(full_match_events) if selected_half == "All" else None
+
+    events = full_match_events
+
     if selected_half == "1st Half":
         events = events[events['period'] == 1]
     elif selected_half == "2nd Half":
         events = events[events['period'] == 2]
-        
+
     team_home = match_info['home_team']
     team_away = match_info['away_team']
     home_events = extract_team_events(events, team_home)
@@ -93,19 +107,28 @@ with st.spinner(t["loading"]):
 
     viz_events = events.copy()
     if pitch_view == "Physical (Switch Sides)":
-        mask_away_odd = (viz_events['team'] == team_away) & (viz_events['period'].isin([1, 3, 5]))
-        mask_home_even = (viz_events['team'] == team_home) & (viz_events['period'].isin([2, 4]))
-        flip_mask = mask_away_odd | mask_home_even
-        
+        # StatsBomb normalizes all events to attack left->right, so physical
+        # sides are a presentation convention: put the teams on opposite halves
+        # and swap each period. Parity comes from the actual periods present
+        # (not hardcoded numbers) so extra time is handled.
+        periods = sorted(p for p in viz_events['period'].dropna().unique())
+        period_parity = {p: idx % 2 for idx, p in enumerate(periods)}
+        parity = viz_events['period'].map(period_parity)
+
+        flip_away = (viz_events['team'] == team_away) & (parity == 0)
+        flip_home = (viz_events['team'] == team_home) & (parity == 1)
+        flip_mask = flip_away | flip_home
+
         viz_events.loc[flip_mask, 'x'] = 120 - viz_events.loc[flip_mask, 'x']
         viz_events.loc[flip_mask, 'y'] = 80 - viz_events.loc[flip_mask, 'y']
         if 'pass_end_x' in viz_events.columns:
             viz_events.loc[flip_mask, 'pass_end_x'] = 120 - viz_events.loc[flip_mask, 'pass_end_x']
             viz_events.loc[flip_mask, 'pass_end_y'] = 80 - viz_events.loc[flip_mask, 'pass_end_y']
 
-st.markdown(f"### {team_home} vs {team_away}")
-st.markdown(f"<p style='color: #64748b; margin-top: -1rem;'>{match_info['match_date']} | {match_info.get('stadium', 'N/A')}</p>", unsafe_allow_html=True)
-st.divider()
+render_match_header(
+    team_home, team_away,
+    f"{match_info['match_date']}  ·  {match_info.get('stadium', 'N/A')}",
+)
 
 if view_mode == t.get("team_overview", "Team Analysis"):
     home_metrics = calculate_team_metrics(home_events)
@@ -141,7 +164,8 @@ if view_mode == t.get("team_overview", "Team Analysis"):
                 st.warning("No spatial events available for this selection.")
         with tab3:
             net_team = st.radio(t["pass_net_team"], options=[team_home, team_away], horizontal=True)
-            fig_net = plot_pass_network(viz_events, net_team)
+            net_color = '#2563eb' if net_team == team_home else '#475569'
+            fig_net = plot_pass_network(viz_events, net_team, color=net_color)
             if fig_net: st.pyplot(fig_net)
     
     with col_data:
@@ -156,8 +180,8 @@ if view_mode == t.get("team_overview", "Team Analysis"):
         st.plotly_chart(plot_field_tilt_bar(team_home, tilt_home, team_away, tilt_away, lang=lang, translations=TRANSLATIONS), use_container_width=True)
         st.table(pd.DataFrame({
             "Metric": [t["metric_tilt"], t["metric_ppda"], t["metric_prog"]],
-            team_home: [f"{tilt_home*100:.1f}%", f"{ppda_home:.1f}", str(home_prog_passes)],
-            team_away: [f"{tilt_away*100:.1f}%", f"{ppda_away:.1f}", str(away_prog_passes)]
+            team_home: [f"{tilt_home*100:.1f}%", fmt_ppda(ppda_home), str(home_prog_passes)],
+            team_away: [f"{tilt_away*100:.1f}%", fmt_ppda(ppda_away), str(away_prog_passes)]
         }).set_index("Metric"))
 
         player_impact_full = events[events['type'] == 'Shot'].groupby(['team', 'player']).agg({'shot_statsbomb_xg': 'sum', 'shot_outcome': lambda x: (x == 'Goal').sum()}).rename(columns={'shot_statsbomb_xg': 'xG', 'shot_outcome': 'Goals'}).sort_values('xG', ascending=False)
@@ -172,7 +196,7 @@ elif view_mode == t.get("player_analysis", "Player Analysis"):
         sel_player = st.selectbox(t["select_player"], options=p_list)
     
     if sel_player:
-        p_stats = calculate_player_metrics(events, sel_player)
+        p_stats = calculate_player_metrics(events, sel_player, minutes_lookup=minutes_lookup)
         if p_stats:
             c1, c2 = st.columns([1, 1], gap="large")
             with c1:
@@ -190,7 +214,7 @@ elif view_mode == t.get("player_analysis", "Player Analysis"):
 elif view_mode == t.get("player_comparison", "Player Comparison"):
     p_data = []
     for p in sorted([p for p in events['player'].dropna().unique() if p]):
-        p_stats = calculate_player_metrics(events, p)
+        p_stats = calculate_player_metrics(events, p, minutes_lookup=minutes_lookup)
         if p_stats:
             p_data.append({"name": p, "role": p_stats['role']})
     
@@ -215,7 +239,8 @@ elif view_mode == t.get("player_comparison", "Player Comparison"):
         st.caption(f"Role: {p2_role}")
     
     if p1 and p2:
-        s1, s2 = calculate_player_metrics(events, p1), calculate_player_metrics(events, p2)
+        s1 = calculate_player_metrics(events, p1, minutes_lookup=minutes_lookup)
+        s2 = calculate_player_metrics(events, p2, minutes_lookup=minutes_lookup)
         if s1 and s2:
             cv, cn = st.columns([1.5, 1], gap="large")
             with cv:
@@ -223,8 +248,20 @@ elif view_mode == t.get("player_comparison", "Player Comparison"):
                 v1 = [s1['p90']['xG'], s1['p90']['Key Passes'], s1['p90']['Progressive Passes'], s1['p90']['Tackles'], s1['p90']['Interceptions'], s1['p90']['Box Touches']]
                 v2 = [s2['p90']['xG'], s2['p90']['Key Passes'], s2['p90']['Progressive Passes'], s2['p90']['Tackles'], s2['p90']['Interceptions'], s2['p90']['Box Touches']]
                 fig_radar = go.Figure()
-                fig_radar.add_trace(go.Scatterpolar(r=v1, theta=cats, fill='toself', name=p1))
-                fig_radar.add_trace(go.Scatterpolar(r=v2, theta=cats, fill='toself', name=p2))
+                fig_radar.add_trace(go.Scatterpolar(r=v1, theta=cats, fill='toself', name=p1,
+                                                    line_color='#2563eb', fillcolor='rgba(37,99,235,0.12)'))
+                fig_radar.add_trace(go.Scatterpolar(r=v2, theta=cats, fill='toself', name=p2,
+                                                    line_color='#475569', fillcolor='rgba(71,85,105,0.12)'))
+                fig_radar.update_layout(
+                    template='plotly_white',
+                    font=dict(family="Inter, -apple-system, Segoe UI, sans-serif", size=12, color="#334155"),
+                    paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)',
+                    height=360, margin=dict(l=30, r=30, t=40, b=30),
+                    legend=dict(orientation='h', yanchor='bottom', y=1.05, xanchor='left', x=0),
+                    polar=dict(bgcolor='rgba(0,0,0,0)',
+                               radialaxis=dict(gridcolor='#eef2f7', linecolor='#eef2f7'),
+                               angularaxis=dict(gridcolor='#eef2f7', linecolor='#e9edf3')),
+                )
                 st.plotly_chart(fig_radar, use_container_width=True)
                 
                 st.markdown("#### TACTICAL HEATMAP COMPARISON")
@@ -275,16 +312,33 @@ elif view_mode == t.get("post_match_review", "Post-Match Review"):
         for w in rd["weaknesses"]: st.markdown(f"<div class='insight-item'>• {format_insight(w)}</div>", unsafe_allow_html=True)
 
 elif view_mode == t.get("event_playback", "Event Flow Playback"):
-    # Filter max/min minutes based on selected half
-    if selected_half == "1st Half":
-        min_m, max_m = 0, int(events['minute'].max())
-    elif selected_half == "2nd Half":
-        min_m, max_m = int(events['minute'].min()), int(events['minute'].max())
+    # Guard empty/degenerate bounds so the slider construction can't raise.
+    minutes = events['minute'].dropna()
+    if minutes.empty:
+        st.warning("No events available for this period.")
     else:
-        min_m, max_m = 0, int(events['minute'].max())
-        
-    tw = st.slider(t.get("select_time_window", "Time"), min_m, max_m, (min_m, min_m + 15))
-    st.plotly_chart(plot_event_flow(viz_events, team_home, team_away, tw[0], tw[1]), use_container_width=True)
+        # Slider works in fractional minutes (minute + second/60) -> 15s steps.
+        STEP = 0.25
+        if selected_half == "2nd Half":
+            min_m = float(int(minutes.min()))
+        else:
+            min_m = 0.0
+        max_m = float(int(minutes.max()) + 1)
+
+        if max_m <= min_m + STEP:
+            st.info(f"Only a single moment of events available (around minute {int(min_m)}).")
+            st.plotly_chart(plot_event_flow(viz_events, team_home, team_away, min_m, max_m),
+                            use_container_width=True)
+        else:
+            default_end = min(min_m + 15.0, max_m)
+            tw = st.slider(
+                t.get("select_time_window", "Time"),
+                min_value=min_m, max_value=max_m, value=(min_m, default_end),
+                step=STEP, format="",  # numeric labels hidden; show MM:SS below
+            )
+            st.caption(f"Window: **{fmt_mmss(tw[0])} – {fmt_mmss(tw[1])}**")
+            st.plotly_chart(plot_event_flow(viz_events, team_home, team_away, tw[0], tw[1]),
+                            use_container_width=True)
 
 with st.expander(t["preview_data"]):
     st.dataframe(events[['minute', 'second', 'team', 'player', 'type']].head(50), use_container_width=True)

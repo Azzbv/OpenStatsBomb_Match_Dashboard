@@ -34,7 +34,21 @@ venv.bak/
 *.swp
 *.swo
 
+# Testing / tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Environment / secrets
+.env
+.env.*
+.streamlit/secrets.toml
+
 # Project specific
 *.png
 tool-outputs/
 .streamlit/
+_oa.json
+openapi.json

@@ -47,6 +47,39 @@ TRANSLATIONS = {
         "insight_player_threat": "**{player}** was a constant scoring threat ({xg} xG p90).",
         "comp_playtime_gap": "⚠️ Playing time mismatch ({p1}: {m1}', {p2}: {m2}').",
         "comp_role_diff": "⚠️ Role mismatch ({p1}: {r1}, {p2}: {r2}).",
-        "comp_impact_gap": "**{winner}** had significantly higher impact (+{diff})."
+        "comp_impact_gap": "**{winner}** had significantly higher impact (+{diff}).",
+
+        # --- Expanded coaching insights ---
+        "insight_clinical": "**{team}** were clinical: {goals} goals from {xg} xG (overperforming by {diff}).",
+        "insight_wasteful": "**{team}** were wasteful in front of goal: {goals} goals from {xg} xG (underperforming by {diff}).",
+        "insight_accuracy_gap": "**{team}** circulated the ball far more securely ({acc}% vs {opp_acc}% completion).",
+        "insight_volume_no_quality": "**{team}** generated shot volume ({shots} shots) but low-quality chances ({xg} xG).",
+        "insight_shot_quality": "**{team}** focused on high-value chances ({xg} xG from just {shots} shots).",
+        "insight_squeeze": "**{team}** utilized a highly effective 'squeeze', winning the ball back almost immediately (PPDA {ppda}).",
+        "insight_emergency_def": "**{team}** were forced into high-volume emergency defending in their own half.",
+        "insight_deep_block": "**{team}** settled into a deep, passive defensive block (PPDA {ppda}).",
+        "insight_press_battle": "Both sides pressed aggressively — a high-intensity, transition-heavy contest.",
+        "insight_target_man": "**{player}** was the focal point in attack, leading the line for **{team}**.",
+        "insight_balanced_match": "A finely balanced contest with little to separate the sides territorially.",
+
+        # --- Expanded player insights ---
+        "insight_player_complete": "**{player}** delivered an all-round display, contributing in both phases.",
+        "insight_player_defensive_anchor": "**{player}** anchored the defense ({actions} defensive actions).",
+        "insight_player_creator": "**{player}** was the chief creator ({key} key passes).",
+        "insight_player_progressor": "**{player}** drove play forward with {prog} progressive passes.",
+        "insight_player_efficient": "**{player}** was ruthless: {goals} goal(s) from {xg} xG.",
+        "insight_player_low_involvement": "**{player}** saw limited involvement (pass volume below expectation for {role}).",
+        "insight_player_box_presence": "**{player}** lived in the box ({box} penalty-area touches).",
+
+        # --- Expanded sector insights ---
+        "insight_sector_balanced": "**{team}** spread activity evenly with no single dominant zone.",
+        "insight_sector_wing": "**{team}** favored the {side} flank for build-up.",
+        "insight_sector_central": "**{team}** concentrated play through central zones.",
+
+        # --- Post-match review additions ---
+        "review_clinical_finishing": "Clinical finishing, converting chances above expected value.",
+        "review_wasteful_finishing": "Wasteful in the final third, leaving xG unconverted.",
+        "review_pressing_intensity": "Aggressive pressing disrupted the opponent's build-up.",
+        "review_passive_pressing": "Passive out of possession, allowing opponent free progression."
     }
 }
